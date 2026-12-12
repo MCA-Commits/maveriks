@@ -1,46 +1,88 @@
-# AI Career & Job Application Assistant
-## Setup
-1. `python -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt`
-2. `cp .env.example .env` and fill the Google paths. Needs Docker, Node 18+ (npx).
-3. **MongoDB (local Atlas cluster):** `docker compose up -d`. The vector index is created on app startup.
-   (To use hosted Atlas instead, create a free M0 cluster and put its URI in `MONGODB_URI`.)
-4. **Ollama:** `ollama pull deepseek-coder-v2:16b` and make sure `ollama serve` is running.
-5. **LinkedIn MCP (Docker):** `docker pull stickerdaniel/linkedin-mcp-server`. Log in once on the host to create the session profile
-   (`python scripts/linkedin_login.py`, see "LinkedIn login" below); it is mounted from `~/.linkedin-mcp`.
-6. Gmail / Calendar: create a Google Cloud OAuth desktop client, enable both APIs, download the keys JSON, run each server's auth command once.
-7. Filesystem: set `RESUME_DIR` to a folder with your resumes; outputs are saved there.
-8. Backend: `uvicorn app.main:app --reload`
-9. Frontend: `cd frontend && npm install`; dev: `npm run dev` (http://localhost:5173), or `npm run build` and open http://localhost:8000.
-Servers that fail to start show red in the sidebar; the rest keep working.
-## Safety
-Tools matching `write_tool_patterns` in `mcp_servers.json` pause at a LangGraph `interrupt()` for Approve / Edit / Reject.
+# KEC LeetBlog
 
-## Structure (MVC)
+A community blog for LeetCode solvers at KEC, with a Google-style dark UI (Plus Jakarta Sans + Inter, Material Symbols icons, pill buttons and chips, tonal surfaces, blue/teal/lilac accents). Fonts and icons load from Google Fonts, so the browser needs internet access. Post a solution in your own words, ask doubts in Reddit-style threads, and keep a daily streak that earns badges at 7, 30, 50, 100, 200 and 365 days.
+
+**Stack:** React (Vite) · FastAPI · MongoDB · email + password accounts, restricted to `@kongu.edu` addresses.
+
+## 1. Set up MongoDB Atlas (online database)
+
+1. Create a free account at mongodb.com/atlas and a free **M0** cluster.
+2. **Database Access → Add user** with a password and the _Read and write to any database_ role.
+3. **Network Access → Add IP address.** For local dev add your own IP. For Vercel add `0.0.0.0/0` (Allow access from anywhere), because Vercel's outgoing IPs change. The strong database password is what protects you.
+4. **Connect → Drivers → copy the connection string** (`mongodb+srv://...`). Put your user and password in it. Special characters in the password must be URL-encoded (`@` becomes `%40`).
+5. Collections and indexes are created automatically on the first request. Check the link any time with `GET /api/health/db`.
+
+(Prefer local MongoDB? `docker compose up -d` and set `MONGO_URI=mongodb://localhost:27017`.)
+
+## 2. Backend
+
+```bash
+cd backend
+python -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+cp .env.example .env          # paste MONGO_URI, set a long random JWT_SECRET, set ADMIN_EMAILS
+uvicorn app.main:app --reload --port 8000
 ```
-app/  models/ (db.py, schemas.py)   controllers/ (chat, resume, system routers)   views/ (response shaping)
-      services/ (mcp_manager, llm, agent)   config.py   main.py
-frontend/src/  models/api.js   controllers/useChat.js   views/ (ChatPage, components/)
+
+API docs: http://localhost:8000/docs
+
+## 3. Frontend
+
+```bash
+cd frontend
+npm install
+npm run dev                   # http://localhost:5173
 ```
-## LLM tool mode
-`deepseek-coder-v2` has no native tool support in Ollama, so `TOOL_MODE=prompt` (default) makes the agent call tools via a JSON-in-prompt protocol.
-For better reliability use a tool-capable model (`ollama pull qwen2.5:14b`), set `OLLAMA_MODEL=qwen2.5:14b` and `TOOL_MODE=native`.
 
-## Agent flow (LangGraph)
-`agent` node -> (tool router picks relevant MCP servers per request) -> `tools` node (read tools auto-run; write tools pause at `interrupt()` for approval) -> back to `agent`.
-Local tools: `get_resume`, `match_job`, `extract_hiring_post`. deepseek-coder-v2 is a code model and is unreliable at tool use; `qwen2.5:14b` / `llama3.1:8b` with `TOOL_MODE=native` work much better.
+## How sign-in works
 
-## LinkedIn login (required once)
-The LinkedIn MCP server scrapes with a real browser session, so you sign in once and the session is reused.
-1. Stop the backend (only one process may use the session folder).
-2. Run `python scripts/linkedin_login.py` (needs Docker). It pulls the image, starts a login viewer and prints a `http://127.0.0.1:6080/...` URL with a token.
-3. Open that URL, sign in to LinkedIn (complete any 2FA/captcha), and **wait for the container to exit by itself** so the session is fully saved.
-4. The session lives in the Docker named volume `linkedin-mcp-data` (override with `LINKEDIN_VOLUME` in `.env`); `mcp_servers.json` mounts it into the container. A named volume is used because a Windows folder mount fails with `Operation not permitted: '/home/pwuser/.linkedin-mcp'`.
-5. Restart `uvicorn app.main:app --reload`. The log shows `[linkedin] session profile found`, and the sidebar warning disappears.
-If you get logged out, re-run the script. Use a LinkedIn account you can afford to risk: automated scraping is against LinkedIn's terms.
+1. `POST /api/auth/register` takes name, email and password. The server rejects any email that doesn't end in `@kongu.edu`, hashes the password with bcrypt, and stores the user in MongoDB.
+2. `POST /api/auth/login` checks the password and sets an httpOnly, SameSite=Lax session cookie (JWT). Every other endpoint requires that cookie.
+3. **Known gap:** the address is not verified. Anyone can type a `@kongu.edu` address they don't own. Adding an email verification link (SMTP) closes this; it is the next thing to build.
 
-## Logging
-Every startup step, MCP server connection, agent node, tool call, and API request is logged with `logger.info`. Set `LOG_LEVEL=DEBUG` in `.env` for more.
+## Screens
 
-## Gmail / Calendar "File not found: /path/to/gcp-oauth.keys.json"
-Your `.env` still has the placeholder path. Either set `GMAIL_CREDENTIALS_PATH` / `GOOGLE_OAUTH_CREDENTIALS` to the real downloaded OAuth keys JSON (absolute path), or delete those two lines (the servers then stay red; everything else works).
-Workflow diagram: `docs/langgraph_workflow.png`.
+- **Home:** feed (Latest / Popular / Unanswered, filter by solutions, questions, discussions) with a right rail: streak, trending, leaderboard, popular tags.
+- **Explore:** solutions grid with filters for difficulty, language, topic and sort; the top-bar search (Ctrl+K) searches title, text and tags.
+- **Discussions / Bookmarks:** questions and discussions; posts you saved.
+- **Create post:** solution, question or discussion, with problem link, code buffer, time and space complexity, topic tags, and a draft saved on your device.
+- **My Streak:** 365-day heatmap, badge progress, recent activity log, IST reset countdown.
+
+## Streak rules
+
+- A day is a calendar day in IST. Posting at least once counts for that day.
+- The streak stays alive until midnight, so yesterday's streak isn't lost before you've had a chance to post today.
+- Badges are awarded on your **best** streak, so once earned they stay.
+
+## MongoDB collections
+
+`users` (email unique) · `posts` (user_id, day, created_at) · `comments` (post_id, parent_id, likes[])
+
+## Production notes
+
+- Set `COOKIE_SECURE=true`, serve over HTTPS, and set `CORS_ORIGINS` to your site URL.
+- Serve the built frontend (`npm run build`) behind the same domain as `/api` so cookies stay same-origin.
+
+## Voice replies, reports and feedback
+
+- **Voice replies:** the "Voice reply" button in any comment box records up to 60 seconds in the browser (low bitrate, about 250 KB) and stores it in MongoDB with the comment. Recording needs `localhost` or HTTPS and microphone permission. Text is optional when a voice note is attached.
+- **Reports:** every post and comment you didn't write has a Report button (spam, harassment, inappropriate, plagiarism, other). Each student can report an item once. Put your email in `ADMIN_EMAILS` (backend `.env`, comma-separated) to get a Moderation page where you can dismiss a report or remove the content.
+- **Feedback:** "Send feedback" in the sidebar posts to Web3Forms, which emails you. Get a free access key at web3forms.com using the email address that should receive feedback, then set `VITE_WEB3FORMS_ACCESS_KEY` in `frontend/.env` and restart `npm run dev`. The key is meant to be public; a hidden honeypot field helps against bots.
+
+## Deploy to Vercel (one project: React frontend + FastAPI API)
+
+The repo is already set up for it: `api/index.py` exposes the FastAPI app as a Vercel Function, `vercel.json` builds `frontend/` and sends `/api/*` to the function, and the root `requirements.txt` lists the Python dependencies. Frontend and API share one domain, so the login cookie stays same-origin and no CORS setup is needed.
+
+1. Push this folder to a GitHub repo (the repo root is the folder that contains `api/`, `backend/`, `frontend/`).
+2. In Vercel: **Add New → Project → import the repo.** Leave the Root Directory as the repo root. The build settings come from `vercel.json`.
+3. **Settings → Environment Variables** (Production and Preview):
+   - `MONGO_URI`, `MONGO_DB`, `JWT_SECRET` (long random string), `ADMIN_EMAILS`, `ALLOWED_DOMAIN`
+   - `VITE_WEB3FORMS_ACCESS_KEY` (read at build time)
+4. Deploy. Open `https://YOUR-APP.vercel.app/api/health/db` to confirm the database connection.
+
+Notes for Vercel:
+
+- Cookies are marked HTTPS-only automatically (`COOKIE_SECURE` follows the `VERCEL` environment).
+- Request bodies are capped at 4.5 MB, which is enough for the 60-second voice notes (about 0.3 MB).
+- Voice notes live inside MongoDB. On the free Atlas tier (512 MB) that is roughly 2,000 notes, so move them to object storage (for example Vercel Blob) if usage grows.
+- Functions start cold after idle time, so the first request can take a second or two.
